@@ -1,0 +1,20 @@
+# C++ Build Files
+target/
+build/
+bin/
+output/
+Debug/
+Release/
+.vs/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.o
+
+# Rust Build
+Cargo.lock
+incremental/
+
+# Logs
+*.log
