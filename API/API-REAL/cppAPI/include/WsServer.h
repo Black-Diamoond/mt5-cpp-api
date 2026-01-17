@@ -19,16 +19,11 @@ public:
 
 private:
     SOCKET serverSocket;
-    std::vector<SOCKET> clients;
-    std::mutex clientsMutex;
     TickMemoryManager* tm;
     StreamMemoryManager* sm;
 
-    LockFreeQueue<std::vector<char>> internalQueue;
-
+    void handleSingleClient(SOCKET clientSocket);
     bool performHandshake(SOCKET clientSocket);
-    void readLoop(); // Producer (Shared Memory -> Queue)
-    void sendLoop(); // Consumer (Queue -> Network)
 };
 
 #endif

@@ -28,6 +28,7 @@ struct TradingCommand {
     char symbol[32];
     char message[512];
     double responseValue;
+    long long request_id;  // For HFT-style async tracking
 };
 
 // --- TICK CHANNEL (Unidirectional: MT5 -> C++) ---

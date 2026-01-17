@@ -10,16 +10,16 @@ You have made significant changes to both C++ and MQL5. You MUST rebuild both fo
    ```
    *(If you are using MSVC/Visual Studio, use "Build Solution" or "Rebuild" in the IDE).*
 
-## 2. Recompile MQL5 EA
-1. Open `CppBridgeEA.mq5` in MetaEditor.
-2. Click **Compile** (F7).
-3. Ensure there are **0 Errors**.
+## 2. Recompile MQL5 EAs
+1. Open MetaEditor (**F4**).
+2. Compile `OrderEA.mq5` -> `OrderEA.ex5` (0 Errors).
+3. Compile `DataEA.mq5` -> `DataEA.ex5` (0 Errors).
 
 ## 3. Restart Everything
-1. Close any running `trading_bridge.exe` windows.
-2. Remove the EA from the chart in MT5.
-3. Start `trading_bridge.exe` again.
-4. Drag `CppBridgeEA` back onto the chart.
+1. Close `trading_bridge.exe`.
+2. **Chart 1**: Attach `OrderEA`.
+3. **Chart 2**: Attach `DataEA`.
+4. Start `trading_bridge.exe` as Administrator.
 
 ## 4. Verification
 1. Run `python live_stream_positions.py`.

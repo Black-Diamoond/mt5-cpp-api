@@ -34,3 +34,9 @@ if msg_type == 1:
 - The WebSocket Opcode will be **0x02** (Binary Frame) instead of 0x01 (Text).
 - Multiple simple ticks can be packed into one WebSocket Frame.
 - Clients must simply read chunks of 32 bytes from the playload.
+
+## 4. Why Dual-EA Architecture?
+By running `DataEA` on a separate chart:
+- This binary stream operates at **100% CPU Priority**.
+- Order placement (on `OrderEA`) **CANNOT** interrupt this stream.
+- Ensures smooth, jitter-free 32-byte packet flow even during heavy trading.

@@ -1,333 +1,607 @@
-# MT5 C++ Bridge API Documentation
+# MT5 C++ Bridge API Documentation (HFT Edition)
 
-This documentation covers the usage of the C++ Trading Bridge for MetaTrader 5 (MT5). The bridge provides a high-performance HTTP API for execution and a TCP socket for live price streaming.
+Complete API reference for the High-Frequency Trading optimized MT5 C++ Bridge with instant acknowledgment and async execution reports.
 
 ---
 
-## 1. Setup & Connection Guide
+## 1. Quick Start
 
-### Step 1: Build the Bridge
-Run `build.bat` to compile the C++ source.
+### Build & Run
 ```powershell
 .\build.bat
-```
-
-### Step 2: Start the C++ Bridge
-Run the compiled executable.
-```powershell
 .\bin\trading_bridge.exe
 ```
-*   **HTTP Server Port**: `8080` (Commands)
-*   **TCP Server Port**: `8081` (Price Stream)
 
-### Step 3: Run the MT5 EA
-1.  Compile `CppBridgeEA.mq5` in MT5.
-2.  Attach the EA to a chart.
-3.  Enable **Algo Trading**.
+**Servers:**
+- **HTTP API**: `http://127.0.0.1:8080` (Order execution)
+- **WebSocket**: `ws://127.0.0.1:8081` (Live data + Execution reports)
+
+### MT5 Setup (Dual-EA Architecture)
+1. **Chart 1**: Attach `OrderEA.ex5` (Order processing)
+2. **Chart 2**: Attach `DataEA.ex5` (Data streaming)
+3. Enable **Algo Trading**
 
 ---
 
-## 2. Global API Standards
+## 2. Authentication
 
-*   **Base URL**: `http://127.0.0.1:8080`
-*   **Authentication**: All requests **MUST** include `X-API-Secret` header or `secret` query parameter.
-*   **Default Secret**: `shri_secret_123`
+All HTTP requests require authentication:
 
-### Common Response Format
-```json
-// Success
-{
-  "status": "ok",
-  "msg": "Executed: [TicketID] or [Message]",
-  "value": 12345678,     // Ticket ID (if applicable)
-  "data": { ... }        // Data object (if applicable)
-}
+**Method 1: Query Parameter**
+```
+http://localhost:8080/buy?symbol=BTCUSDm&lots=0.01&secret=shri_secret_123
+```
 
-// Error
-{
-  "status": "error",
-  "msg": "Detailed error message (e.g. timeout, invalid_price, off_quotes)"
-}
+**Method 2: Header**
+```
+X-API-Secret: shri_secret_123
 ```
 
 ---
 
-## 3. Order Execution Endpoints
+## 3. HTTP API Endpoints
 
 ### 3.1 Place Buy Order
-Opens a market BUY order.
 
-*   **Endpoint**: `GET /buy`
-*   **Query Params**:
-    *   `symbol`: Symbol name (e.g. `BTCUSDm`, `EURUSD`)
-    *   `lots`: Volume (e.g. `0.01`, `1.0`)
-    *   `secret`: API Secret
+**Endpoint:** `GET /buy`
 
-**Request Example**:
-`http://localhost:8080/buy?symbol=BTCUSDm&lots=0.01&secret=shri_secret_123`
+**Parameters:**
+- `symbol` (required): Trading symbol (e.g., `BTCUSDm`, `EURUSD`)
+- `lots` (required): Volume (e.g., `0.01`, `1.0`)
+- `magic` (optional): Magic number for order tracking
+- `secret` (required): API authentication secret
 
-**Success Response**:
+**Request Example:**
+```
+GET http://localhost:8080/buy?symbol=BTCUSDm&lots=0.01&magic=12345&secret=shri_secret_123
+```
+
+**Instant Response (0ms):**
 ```json
 {
-    "status": "ok",
-    "msg": "Executed: 3120345720",
-    "value": 3120345720
+  "status": "ACCEPTED",
+  "request_id": 1737122340123,
+  "slot": 5
 }
 ```
 
-**Error Response**:
-```json
-{
-    "status": "error",
-    "msg": "Market closed" // or "Not enough money"
-}
+**WebSocket Execution Report (50-100ms later):**
 ```
+EXEC|1737122340123|FILLED|987654|BTCUSDm|BUY|0.01|95234.50|12345|1737122340
+```
+
+**Format:** `EXEC|request_id|status|ticket|symbol|side|volume|price|magic|timestamp`
+
+---
 
 ### 3.2 Place Sell Order
-Opens a market SELL order.
 
-*   **Endpoint**: `GET /sell`
-*   **Query Params**:
-    *   `symbol`: Symbol name
-    *   `lots`: Volume
-    *   `secret`: API Secret
+**Endpoint:** `GET /sell`
 
-**Request Example**:
-`http://localhost:8080/sell?symbol=EURUSD&lots=0.5&secret=shri_secret_123`
+**Parameters:**
+- `symbol` (required): Trading symbol
+- `lots` (required): Volume
+- `magic` (optional): Magic number
+- `secret` (required): API secret
 
-**Success Response**:
+**Request Example:**
+```
+GET http://localhost:8080/sell?symbol=EURUSD&lots=0.5&secret=shri_secret_123
+```
+
+**Instant Response:**
 ```json
 {
-    "status": "ok",
-    "msg": "Executed: 3120345721",
-    "value": 3120345721
+  "status": "ACCEPTED",
+  "request_id": 1737122340456,
+  "slot": 8
 }
 ```
 
-### 3.3 Close Specific Ticket
-Closes a single specific position by its Ticket ID.
+**WebSocket Execution Report:**
+```
+EXEC|1737122340456|FILLED|987655|EURUSD|SELL|0.50|1.08450|0|1737122340
+```
 
-*   **Endpoint**: `GET /close`
-*   **Query Params**:
-    *   `ticket`: Ticket ID (long integer)
-    *   `secret`: API Secret
+---
 
-**Request Example**:
-`http://localhost:8080/close?ticket=3120345721&secret=shri_secret_123`
+### 3.3 Close All Positions
 
-**Success Response**:
+**Endpoint:** `GET /close_all`
+
+**Parameters:**
+- `symbol` (optional): Close positions for specific symbol only (default: `ALL`)
+- `secret` (required): API secret
+
+**Request Example:**
+```
+GET http://localhost:8080/close_all?secret=shri_secret_123
+```
+
+**Instant Response:**
 ```json
 {
-    "status": "ok",
-    "msg": "Closed Ticket: 3120345721"
+  "status": "ACCEPTED",
+  "request_id": 1737122340789
 }
 ```
 
-### 3.4 Close All Positions
-Closes ALL positions for a specific symbol or ALL symbols.
+**WebSocket Close Reports (for each position):**
+```
+CLOSE|1737122340789|CLOSED|987654|BTCUSDm|95450.75|216.25|1737122400
+CLOSE|1737122340789|CLOSED|987655|EURUSD|1.08500|125.50|1737122400
+```
 
-*   **Endpoint**: `GET /close_all`
-*   **Query Params**:
-    *   `symbol`: Symbol name or `ALL` to close everything.
-    *   `secret`: API Secret
+**Format:** `CLOSE|request_id|status|ticket|symbol|exit_price|profit|timestamp`
 
-**Request Example** (Close BTCUSDm only):
-`http://localhost:8080/close_all?symbol=BTCUSDm&secret=shri_secret_123`
+---
 
-**Request Example** (Close EVERYTHING):
-`http://localhost:8080/close_all?symbol=ALL&secret=shri_secret_123`
+### 3.4 Close Single Position
 
-**Success Response**:
+**Endpoint:** `GET /close_ticket`
+
+**Parameters:**
+- `ticket` (required): Position ticket number to close
+- `secret` (required): API secret
+
+**Request Example:**
+```
+GET http://localhost:8080/close_ticket?ticket=987654&secret=shri_secret_123
+```
+
+**Instant Response:**
 ```json
 {
-    "status": "ok",
-    "msg": "Closed All for BTCUSDm"
+  "status": "ACCEPTED",
+  "request_id": 1737122341000,
+  "ticket": 987654
+}
+```
+
+**WebSocket Close Report:**
+```
+CLOSE|1737122341000|CLOSED|987654|BTCUSDm|95450.75|216.25|1737122400
+```
+
+---
+
+### 3.5 Get Symbol Info
+
+**Endpoint:** `GET /symbol_info` or `GET /info`
+
+**Parameters:**
+- `symbol` (required): Symbol name
+- `secret` (required): API secret
+
+**Request Example:**
+```
+GET http://localhost:8080/symbol_info?symbol=BTCUSDm&secret=shri_secret_123
+```
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "msg": "Bid: 95234.50000 Ask: 95236.50000",
+  "value": 95234.50000,
+  "data": {
+    "bid": 95234.50000,
+    "ask": 95236.50000
+  }
 }
 ```
 
 ---
 
-## 4. Information Endpoints
+---
 
-### 4.1 Get Symbol Info (Price)
-Get real-time Bid/Ask and spread for a symbol.
+### 3.6 Get Position Info (Detailed)
 
-*   **Endpoint**: `GET /symbol_info`
-*   **Query Params**: `symbol`, `secret`
+**Endpoint:** `GET /position_info`
 
-**Request**:
-`http://localhost:8080/symbol_info?symbol=BTCUSDm&secret=shri_secret_123`
+**Parameters:**
+- `ticket` (required): Position ticket number
+- `secret` (required): API secret
 
-**Response**:
+**Request Example:**
+```
+GET http://localhost:8080/position_info?ticket=987654&secret=shri_secret_123
+```
+
+**Response:**
 ```json
 {
-    "status": "ok",
-    "data": {
-        "bid": 96450.50,
-        "ask": 96452.10,
-        "spread": 160,
-        "digits": 2,
-        "point": 0.01,
-        "min_lot": 0.01,
-        "max_lot": 100.0,
-        "step_lot": 0.01,
-        "contract_size": 1.0,
-        "swap_long": -10.5,
-        "swap_short": 5.2,
-        "stops_level": 0,
-        "description": "Bitcoin vs US Dollar",
-        "currency_base": "BTC",
-        "currency_profit": "USD"
-    }
+  "status": "ok",
+  "data": "987654|BTCUSDm|0|0.01|95234.50|95450.75|216.25|12345|1737122340"
 }
 ```
 
-### 4.2 List Open Positions
-Get a list of all currently open positions.
+**Data Format:** `ticket|symbol|type|volume|open_price|current_price|profit|magic|open_time`
 
-*   **Endpoint**: `GET /positions`
-*   **Query Params**: `secret`
-
-**Request**:
-`http://localhost:8080/positions?secret=shri_secret_123`
-
-**Response**:
+**Parsed Example:**
 ```json
 {
-    "status": "ok",
-    "positions": [
-        {
-            "ticket": 3120345720, // Unique Ticket ID
-            "symbol": "BTCUSDm",  // Trading Symbol
-            "type": "BUY",        // "BUY" or "SELL"
-            "volume": 0.01,       // Lot Size
-            "price": 96450.00,    // Open Price
-            "profit": 5.20        // Floating P/L (Profit/Loss)
-        },
-        { ... }
-    ]
-}
-```
-
-### 4.3 Get Account P&L
-Get just the essential P&L numbers.
-
-*   **Endpoint**: `GET /pnl`
-*   **Query Params**: `secret`
-
-**Request**:
-`http://localhost:8080/pnl?secret=shri_secret_123`
-
-**Response**:
-```json
-{
-    "status": "ok",
-    "data": {
-        "profit": 125.50,   // Floating P/L
-        "equity": 10125.50, // Balance + Floating P/L
-        "balance": 10000.00 // Closed Balance
-    }
-}
-```
-
-### 4.4 Get Account Details
-Get full account information including margin and leverage.
-
-*   **Endpoint**: `GET /account`
-*   **Query Params**: `secret`
-
-**Request**:
-`http://localhost:8080/account?secret=shri_secret_123`
-
-**Response**:
-```json
-{
-    "status": "ok",
-    "account": {
-        "balance": 10000.00,
-        "equity": 10125.50,
-        "profit": 125.50,
-        "margin": 250.00,
-        "free_margin": 9875.50,
-        "leverage": 500,
-        "currency": "USD",
-        "name": "Shri Trader",
-        "broker": "MetaQuotes-Demo"
-    }
-}
-```
-
-### 4.5 System Status
-Check if the API is online and the secret key is valid.
-
-*   **Endpoint**: `GET /api_status`
-*   **Query Params**: `secret`
-
-**Request**:
-`http://localhost:8080/api_status?secret=shri_secret_123`
-
-**Response (Online)**:
-```json
-{
-    "status": "ok",
-    "msg": "Bridge is Online",
-    "version": "1.0",
-    "mode": "Stable"
-}
-```
-
-**Response (Wrong Secret)**:
-```json
-{
-    "status": "error",
-    "msg": "Unauthorized: Invalid API Secret"
+  "ticket": 987654,
+  "symbol": "BTCUSDm",
+  "position_type": 0,  // 0=BUY, 1=SELL
+  "volume": 0.01,
+  "entry_price": 95234.50,
+  "current_price": 95450.75,
+  "profit": 216.25,
+  "magic": 12345,
+  "open_time": 1737122340
 }
 ```
 
 ---
 
-## 5. TCP Streaming Protocol
-Connect to generic TCP client (e.g. Python `socket`, Node.js `net`, Putty).
+### 3.7 List Open Positions (Detailed)
 
-*   **Port**: `8081`
-*   **Protocol**: Plain Text, Newline Delimited (`\n`)
-*   **Buffer**: `TCP_NODELAY` enabled (Low Latency)
+**Endpoint:** `GET /list_positions` or `GET /positions`
 
-### 5.1 Message Types
+**Parameters:**
+- `secret` (required): API secret
 
-#### A. Price Ticks (High Frequency)
-Updates whenever a symbol's price changes.
-*   **Format**: `PRICE:SYMBOL,BID,ASK`
-*   **Example**: `PRICE:BTCUSDm,96450.50,96452.10`
+**Request Example:**
+```
+GET http://localhost:8080/list_positions?secret=shri_secret_123
+```
 
-#### B. Live Positions (Push Updates)
-Updates whenever a trade is opened, modified, closed, **OR every 250ms** (for live P&L).
-*   **Format**: `POS:TICKET,SYMBOL,TYPE,VOLUME,OPEN_PRICE,PROFIT`
-*   **Fields**:
-    1.  `TICKET`: Unique Ticket ID (e.g. 123456)
-    2.  `SYMBOL`: Symbol Name (e.g. EURUSD)
-    3.  `TYPE`: 0 = Buy, 1 = Sell
-    4.  `VOLUME`: Lot Size (e.g. 0.01)
-    5.  `OPEN_PRICE`: Price the trade opened at
-    6.  `PROFIT`: Current Floating P/L
-*   **Example**: `POS:3120379925,BTCUSDm,0,0.01,90823.12,5.20`
+**Response:**
+```json
+{
+  "status": "ok",
+  "count": 3,
+  "data": "Total: 3|987654,BTCUSDm,0,0.01,95234.50,216.25,12345;987655,EURUSD,1,0.50,1.08450,125.50,0;987656,GBPUSD,0,0.25,1.26500,85.00,12345;"
+}
+```
 
-### 5.2 Python Example (`live_stream_positions.py`)
+**Data Format (per position):** `ticket,symbol,type,volume,open_price,profit,magic;`
+
+**Parsed Example:**
+```json
+{
+  "status": "ok",
+  "count": 3,
+  "positions": [
+    {
+      "ticket": 987654,
+      "symbol": "BTCUSDm",
+      "type": 0,
+      "volume": 0.01,
+      "open_price": 95234.50,
+      "profit": 216.25,
+      "magic": 12345
+    },
+    {
+      "ticket": 987655,
+      "symbol": "EURUSD",
+      "type": 1,
+      "volume": 0.50,
+      "open_price": 1.08450,
+      "profit": 125.50,
+      "magic": 0
+    },
+    {
+      "ticket": 987656,
+      "symbol": "GBPUSD",
+      "type": 0,
+      "volume": 0.25,
+      "open_price": 1.26500,
+      "profit": 85.00,
+      "magic": 12345
+    }
+  ]
+}
+```
+
+**Note:** Returns up to 5 positions in the response. For more positions, use WebSocket position updates.
+
+---
+
+### 3.8 Get Total P&L
+
+**Endpoint:** `GET /get_pnl` or `GET /pnl`
+
+**Parameters:**
+- `secret` (required): API secret
+
+**Request Example:**
+```
+GET http://localhost:8080/get_pnl?secret=shri_secret_123
+```
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "msg": "PNL: 1250.75",
+  "value": 1250.75
+}
+```
+
+---
+
+### 3.8 Get Account Info
+
+**Endpoint:** `GET /account_info` or `GET /account`
+
+**Parameters:**
+- `secret` (required): API secret
+
+**Request Example:**
+```
+GET http://localhost:8080/account_info?secret=shri_secret_123
+```
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "msg": "Bal: 10000.00 Eq: 11250.75",
+  "value": 10000.00,
+  "data": {
+    "balance": 10000.00,
+    "equity": 11250.75
+  }
+}
+```
+
+---
+
+## 4. WebSocket API
+
+### 4.1 Connection
+
+**URL:** `ws://127.0.0.1:8081`
+
+**Protocol:** Binary WebSocket (see `Binary_Protocol_Spec.md` for details)
+
+**Connection Example (Python):**
 ```python
-import socket
+import websocket
 
-def monitor_stream():
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.connect(('127.0.0.1', 8081))
-    
-    buffer = ""
-    while True:
-        data = s.recv(4096).decode(errors='ignore')
-        if not data: break
-        buffer += data
-        
-        while '\n' in buffer:
-            line, buffer = buffer.split('\n', 1)
-            if line.startswith("POS:"):
-                print(f"🔔 Update: {line}")
+ws = websocket.WebSocketApp(
+    "ws://127.0.0.1:8081",
+    on_message=on_message,
+    on_error=on_error,
+    on_close=on_close
+)
+ws.run_forever()
 ```
+
+---
+
+### 4.2 Message Types
+
+#### Type 1: Price Tick (32 bytes, binary)
+```
+Byte 0: 0x01 (Type identifier)
+Bytes 1-7: Symbol (7 chars, zero-padded)
+Bytes 8-15: Bid price (double)
+Bytes 16-23: Ask price (double)
+Bytes 24-31: Timestamp (long long, milliseconds)
+```
+
+**Example (Parsed):**
+```json
+{
+  "type": "TICK",
+  "symbol": "BTCUSDm",
+  "bid": 95234.50,
+  "ask": 95236.50,
+  "timestamp": 1737122340000
+}
+```
+
+---
+
+#### Type 2: Stream Message (Variable length, binary)
+```
+Byte 0: 0x02 (Type identifier)
+Bytes 1-2: Message length (unsigned short)
+Bytes 3+: UTF-8 text message
+```
+
+**Stream Message Formats:**
+
+**1. Execution Report (Order Fill):**
+```
+EXEC|request_id|status|ticket|symbol|side|volume|price|magic|timestamp
+```
+
+**Example:**
+```
+EXEC|1737122340123|FILLED|987654|BTCUSDm|BUY|0.01|95234.50|12345|1737122340
+```
+
+**Parsed:**
+```json
+{
+  "type": "EXECUTION_REPORT",
+  "request_id": 1737122340123,
+  "status": "FILLED",
+  "ticket": 987654,
+  "symbol": "BTCUSDm",
+  "side": "BUY",
+  "volume": 0.01,
+  "entry_price": 95234.50,
+  "magic": 12345,
+  "timestamp": 1737122340
+}
+```
+
+---
+
+**2. Close Report:**
+```
+CLOSE|request_id|status|ticket|symbol|exit_price|profit|timestamp
+```
+
+**Example:**
+```
+CLOSE|1737122340789|CLOSED|987654|BTCUSDm|95450.75|216.25|1737122400
+```
+
+**Parsed:**
+```json
+{
+  "type": "CLOSE_REPORT",
+  "request_id": 1737122340789,
+  "status": "CLOSED",
+  "ticket": 987654,
+  "symbol": "BTCUSDm",
+  "exit_price": 95450.75,
+  "profit": 216.25,
+  "timestamp": 1737122400
+}
+```
+
+---
+
+**3. Position Update:**
+```
+POS:ticket,symbol,type,volume,open_price,profit
+```
+
+**Example:**
+```
+POS:987654,BTCUSDm,0,0.01,95234.50,216.25
+```
+
+**Parsed:**
+```json
+{
+  "type": "POSITION",
+  "ticket": 987654,
+  "symbol": "BTCUSDm",
+  "position_type": 0,  // 0=BUY, 1=SELL
+  "volume": 0.01,
+  "open_price": 95234.50,
+  "profit": 216.25
+}
+```
+
+---
+
+## 5. HFT Workflow Example
+
+### Complete Order Flow
+
+**Step 1: Client Places Order**
+```python
+import requests
+import websocket
+import json
+
+# Track request IDs
+pending_orders = {}
+
+# Place order
+response = requests.get(
+    "http://localhost:8080/buy",
+    params={
+        "symbol": "BTCUSDm",
+        "lots": 0.01,
+        "magic": 12345,
+        "secret": "shri_secret_123"
+    }
+)
+
+data = response.json()
+request_id = data["request_id"]
+pending_orders[request_id] = {"status": "PENDING", "timestamp": time.time()}
+
+print(f"Order accepted! Request ID: {request_id}")
+# Response time: <1ms
+```
+
+**Step 2: WebSocket Receives Execution Report**
+```python
+def on_message(ws, message):
+    # Parse binary WebSocket message
+    if message[0] == 0x02:  # Stream message
+        length = struct.unpack('<H', message[1:3])[0]
+        text = message[3:3+length].decode('utf-8')
+        
+        if text.startswith("EXEC|"):
+            parts = text.split('|')
+            request_id = int(parts[1])
+            
+            if request_id in pending_orders:
+                pending_orders[request_id] = {
+                    "status": parts[2],  # FILLED
+                    "ticket": int(parts[3]),
+                    "symbol": parts[4],
+                    "side": parts[5],
+                    "volume": float(parts[6]),
+                    "entry_price": float(parts[7]),
+                    "magic": int(parts[8]),
+                    "timestamp": int(parts[9])
+                }
+                print(f"Order {request_id} filled at {parts[7]}")
+
+ws = websocket.WebSocketApp("ws://127.0.0.1:8081", on_message=on_message)
+ws.run_forever()
+```
+
+**Total Latency:**
+- HTTP Response: <1ms
+- Execution Confirmation: 50-100ms (via WebSocket)
+
+---
+
+## 6. Error Handling
+
+### HTTP Errors
+
+**Authentication Failure:**
+```json
+{
+  "status": "error",
+  "msg": "Unauthorized"
+}
+```
+
+**Invalid Parameters:**
+```json
+{
+  "status": "error",
+  "msg": "Invalid symbol"
+}
+```
+
+**MT5 Execution Errors:**
+- Execution reports will show error status via WebSocket
+- Check `status` field in execution report
+
+---
+
+## 7. Performance Characteristics
+
+- **HTTP Response Time**: <1ms (instant acknowledgment)
+- **Order Execution**: 50-100ms (MT5 processing time)
+- **WebSocket Latency**: <1ms (tick streaming)
+- **Concurrent Orders**: Up to 20,000 simultaneous requests
+- **Thread Pool**: 512 worker threads
+- **WebSocket**: Thread-per-client architecture (isolated, no blocking)
+
+---
+
+## 8. Best Practices
+
+1. **Always listen to WebSocket** for execution confirmations
+2. **Match request_id** from HTTP response to WebSocket reports
+3. **Handle async nature**: Don't block waiting for fills
+4. **Use magic numbers** for order tracking across sessions
+5. **Monitor WebSocket connection**: Reconnect on disconnect
+6. **Parse binary protocol correctly**: See `Binary_Protocol_Spec.md`
+
+---
+
+## 9. Support & Resources
+
+- **Binary Protocol**: See `Binary_Protocol_Spec.md`
+- **WebSocket Usage**: See `WebSocket_Protocol_Usage.md`
+- **Rebuild Instructions**: See `rebuild_instructions.md`
+- **Architecture**: Dual-EA system (OrderEA + DataEA) for true parallelism

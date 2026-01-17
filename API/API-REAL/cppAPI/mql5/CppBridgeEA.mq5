@@ -261,8 +261,15 @@ void RunHFTLoop()
    Print("BUSY-WAIT HFT LOOP STARTED (MAX SPEED) 🚀");
    
    ulong lastStreamTime = GetMicrosecondCount();
+   ulong lastHeartbeat = GetMicrosecondCount(); // Heartbeat Timer
    
    while(!IsStopped()) {
+      // HEARTBEAT LOG (Every 5 seconds) to prove EA is alive
+      if(GetMicrosecondCount() - lastHeartbeat > 5000000) {
+         Print("❤️ EA Heartbeat - Still Running... (Head: ", pSharedData ? "OK" : "NULL", ")");
+         lastHeartbeat = GetMicrosecondCount();
+      }
+
       bool workDone = false;
       
       // 1. Process Commands (Prioritized)
@@ -278,16 +285,74 @@ void RunHFTLoop()
          }
       }
       
-      // 3. Track Async Results via Comments
-      if(TrackAsyncResults()) workDone = true;
-      
-      // 4. Stream Live P&L (Instant - Triggered by Any Tick or Event)
-      if(workDone) { 
-          BroadcastAllPositions();
-      }
-      
-      Sleep(0); // CPU Yield (0ms delay) 
-   }
+       // 3. Track Async Results via Comments (Positions) - Limit check to every 50ms
+       if(GetMicrosecondCount() - lastStreamTime > 50000) {
+          if(TrackAsyncResults()) workDone = true;
+          // 4. Track History (Deals/Orders) for Rejections/Fills
+          if(TrackHistoryResults()) workDone = true;
+          
+          lastStreamTime = GetMicrosecondCount();
+       }
+
+       // 5. Stream Live P&L (Instant - Triggered by Any Tick or Event)
+       if(workDone) { 
+           BroadcastAllPositions();
+       }
+       
+       Sleep(0); // CPU Yield (0ms delay) 
+    }
+}
+
+bool TrackHistoryResults() {
+    bool found = false;
+    if(!HistorySelect(TimeCurrent()-60, TimeCurrent()+60)) return false;
+    
+    int total = HistoryOrdersTotal();
+    for(int i=total-1; i>=0; i--) {
+        ulong ticket = HistoryOrderGetTicket(i);
+        if(ticket > 0) {
+            string comment = HistoryOrderGetString(ticket, ORDER_COMMENT);
+            if(StringFind(comment, "SLOT_") == 0) {
+                 int slotIdx = (int)StringToInteger(StringSubstr(comment, 5));
+                 if(slotIdx >= 0 && slotIdx < CMD_BUFFER_SIZE) {
+                     ulong slotAddress = pSharedData + 16 + (slotIdx * sizeof(TradingCommand));
+                     
+                     int currentStatus = 0;
+                     RtlMoveMemory(currentStatus, slotAddress + 4, 4);
+                     
+                     if(currentStatus == TRADING_STATUS_PENDING) {
+                         long state = HistoryOrderGetInteger(ticket, ORDER_STATE);
+                         
+                         if(state == ORDER_STATE_FILLED) {
+                             ulong deal = HistoryOrderGetInteger(ticket, ORDER_POSITION_ID);
+                             if(deal == 0) deal = ticket;
+                             double val = (double)deal;
+                             RtlMoveMemory(slotAddress + 568, val, 8); 
+                             
+                             uchar msgArr[512];
+                             ZeroMemory(msgArr);
+                             StringToCharArray("Async Filled", msgArr);
+                             RtlMoveMemory(slotAddress + 56, msgArr, 512);
+                             
+                             int s = TRADING_STATUS_OK;
+                             RtlMoveMemory(slotAddress + 4, s, 4);
+                             found = true;
+                         }
+                         else if(state == ORDER_STATE_CANCELED || state == ORDER_STATE_REJECTED) {
+                             uchar msgArr[512];
+                             ZeroMemory(msgArr);
+                             StringToCharArray("Order Rejected", msgArr);
+                             RtlMoveMemory(slotAddress + 56, msgArr, 512);
+                             int s = TRADING_STATUS_ERROR;
+                             RtlMoveMemory(slotAddress + 4, s, 4);
+                             found = true;
+                         }
+                     }
+                 }
+            }
+        }
+    }
+    return found;
 }
 
 void BroadcastAllPositions() {
@@ -411,6 +476,7 @@ bool ProcessCommands()
          
          request.symbol = sym;
          request.deviation = 10;
+         request.magic = (ulong)cmd.param2; // <<-- SET MAGIC NUMBER
          
          if(!SymbolInfoInteger(sym, SYMBOL_SELECT)) {
             SymbolSelect(sym, true);
@@ -426,7 +492,7 @@ bool ProcessCommands()
              request.type_filling = ORDER_FILLING_RETURN;
          }
          
-         Print("DEBUG: Placing Order ", sym, " Flags=", filling, " ChosenFilling=", request.type_filling);
+         // Print("DEBUG: Placing Order ", sym, " Flags=", filling, " ChosenFilling=", request.type_filling);
          
          if(cmd.commandId == 1) { // BUY
             request.action = TRADE_ACTION_DEAL;
@@ -435,14 +501,42 @@ bool ProcessCommands()
             request.comment = "SLOT_" + IntegerToString(index); // Unique Tracking Tag
             request.price = SymbolInfoDouble(sym, SYMBOL_ASK);
             
-            if(OrderSendAsync(request, result)) {
-               // Status remains PENDING, TrackAsyncResults will find it
-            } else {
-               cmd.status = TRADING_STATUS_ERROR;
-               StringToCharArray("Async Failed: " + IntegerToString(result.retcode), cmd.message);
-               RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
-            }
-         }
+             int retries = 0;
+             bool sent = false;
+             while(retries < 5) {
+                 if(OrderSendAsync(request, result)) {
+                     // INSTANT RESPONSE
+                     if(result.order > 0) {
+                         cmd.responseValue = (double)result.order;
+                         StringToCharArray("Async Placed: " + IntegerToString(result.order), cmd.message);
+                         cmd.status = TRADING_STATUS_OK; 
+                         RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
+                         sent = true;
+                         break;
+                     }
+                 } else {
+                     if(result.retcode == 10031) { // Connection Error
+                         Sleep(10); // Wait 10ms
+                         retries++;
+                         continue; // Retry
+                     } else {
+                         cmd.status = TRADING_STATUS_ERROR;
+                         StringToCharArray("Async Failed: " + IntegerToString(result.retcode), cmd.message);
+                         RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
+                         sent = true; 
+                         break;
+                     }
+                 }
+                 retries++;
+             }
+             
+             if(!sent) {
+                 // Final fail after retries
+                 cmd.status = TRADING_STATUS_ERROR;
+                 StringToCharArray("Async Failed (Retry): " + IntegerToString(result.retcode), cmd.message);
+                 RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
+             }
+          }
          else if(cmd.commandId == 2) { // SELL
             request.action = TRADE_ACTION_DEAL;
             request.type = ORDER_TYPE_SELL;
@@ -450,14 +544,41 @@ bool ProcessCommands()
             request.comment = "SLOT_" + IntegerToString(index); // Unique Tracking Tag
             request.price = SymbolInfoDouble(sym, SYMBOL_BID);
             
-            if(OrderSendAsync(request, result)) {
-               // Status remains PENDING
-            } else {
-               cmd.status = TRADING_STATUS_ERROR;
-               StringToCharArray("Async Failed: " + IntegerToString(result.retcode), cmd.message);
-               RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
-            }
-         } 
+             int retries = 0;
+             bool sent = false;
+             while(retries < 5) {
+                 if(OrderSendAsync(request, result)) {
+                     // INSTANT RESPONSE
+                     if(result.order > 0) {
+                         cmd.responseValue = (double)result.order;
+                         StringToCharArray("Async Placed: " + IntegerToString(result.order), cmd.message);
+                         cmd.status = TRADING_STATUS_OK; 
+                         RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
+                         sent = true;
+                         break;
+                     }
+                 } else {
+                     if(result.retcode == 10031) { // Connection Error
+                         Sleep(10);
+                         retries++;
+                         continue;
+                     } else {
+                         cmd.status = TRADING_STATUS_ERROR;
+                         StringToCharArray("Async Failed: " + IntegerToString(result.retcode), cmd.message);
+                         RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
+                         sent = true;
+                         break;
+                     }
+                 }
+                 retries++;
+             }
+             
+             if(!sent) {
+                 cmd.status = TRADING_STATUS_ERROR;
+                 StringToCharArray("Async Failed (Retry): " + IntegerToString(result.retcode), cmd.message);
+                 RtlMoveMemory(slotAddress, cmd, (uint)sizeof(TradingCommand));
+             }
+          } 
          else if(cmd.commandId == 3) { // CLOSE ALL
             CloseAllPositions(sym);
             cmd.status = TRADING_STATUS_OK;

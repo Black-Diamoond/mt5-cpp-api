@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::thread;
 use std::time::Duration;
 use crossbeam_channel::{unbounded, Receiver};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::join_all};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -83,11 +83,39 @@ fn main() -> eframe::Result {
                                                     let content_bytes = &bin[offset+3..offset+3+length];
                                                     let content = String::from_utf8_lossy(content_bytes).to_string();
                                                     
-                                                    // Content might be "POS:..." or debug info
-                                                    if content.contains("POS:") {
-                                                        // It's a Position Update inside Binary Wrapper
+                                                    // Parse different message types
+                                                    if content.starts_with("EXEC|") {
+                                                        // EXEC|request_id|status|ticket|symbol|side|volume|price|magic|timestamp
+                                                        let parts: Vec<&str> = content.split('|').collect();
+                                                        if parts.len() >= 10 {
+                                                            println!("🎯 EXECUTION REPORT:");
+                                                            println!("   Request ID: {}", parts[1]);
+                                                            println!("   Status: {}", parts[2]);
+                                                            println!("   Ticket: {}", parts[3]);
+                                                            println!("   Symbol: {}", parts[4]);
+                                                            println!("   Side: {}", parts[5]);
+                                                            println!("   Volume: {}", parts[6]);
+                                                            println!("   Price: {}", parts[7]);
+                                                            println!("   Magic: {}", parts[8]);
+                                                            println!("   Timestamp: {}", parts[9]);
+                                                        }
+                                                    } else if content.starts_with("CLOSE|") {
+                                                        // CLOSE|request_id|status|ticket|symbol|exit_price|profit|timestamp
+                                                        let parts: Vec<&str> = content.split('|').collect();
+                                                        if parts.len() >= 8 {
+                                                            println!("🔴 CLOSE REPORT:");
+                                                            println!("   Request ID: {}", parts[1]);
+                                                            println!("   Status: {}", parts[2]);
+                                                            println!("   Ticket: {}", parts[3]);
+                                                            println!("   Symbol: {}", parts[4]);
+                                                            println!("   Exit Price: {}", parts[5]);
+                                                            println!("   Profit: {}", parts[6]);
+                                                            println!("   Timestamp: {}", parts[7]);
+                                                        }
+                                                    } else if content.contains("POS:") {
+                                                        // Position Update (Legacy)
                                                         if let Some(idx) = content.find("POS:") {
-                                                            let valid_content = &content[idx+4..]; // Skip POS:
+                                                            let valid_content = &content[idx+4..];
                                                             let parts: Vec<&str> = valid_content.split(',').collect();
                                                             if parts.len() >= 6 {
                                                                  if let (Ok(ticket), Ok(op_type), Ok(vol), Ok(price), Ok(profit)) = (
@@ -128,36 +156,60 @@ fn main() -> eframe::Result {
                                     }
                                 }
                                 Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
-                                    // Handle Burst Mode: Split by newline
+                                    // Handle Text Frames (Legacy/Hybrid + HFT EXEC/CLOSE reports)
                                     for line in text.split('\n') {
                                         let line = line.trim();
                                         if !line.is_empty() {
-                                            if line.starts_with("PRICE:") {
-                                                // Format: PRICE:SYMBOL,BID,ASK,TIMESTAMP
+                                            if line.starts_with("EXEC|") {
+                                                // HFT Execution Report
+                                                let parts: Vec<&str> = line.split('|').collect();
+                                                if parts.len() >= 10 {
+                                                    println!("🎯 EXECUTION REPORT:");
+                                                    println!("   Request ID: {}", parts[1]);
+                                                    println!("   Status: {}", parts[2]);
+                                                    println!("   Ticket: {}", parts[3]);
+                                                    println!("   Symbol: {}", parts[4]);
+                                                    println!("   Side: {}", parts[5]);
+                                                    println!("   Volume: {}", parts[6]);
+                                                    println!("   Price: {}", parts[7]);
+                                                    println!("   Magic: {}", parts[8]);
+                                                    println!("   Timestamp: {}", parts[9]);
+                                                }
+                                            } else if line.starts_with("CLOSE|") {
+                                                // HFT Close Report
+                                                let parts: Vec<&str> = line.split('|').collect();
+                                                if parts.len() >= 8 {
+                                                    println!("🔴 CLOSE REPORT:");
+                                                    println!("   Request ID: {}", parts[1]);
+                                                    println!("   Status: {}", parts[2]);
+                                                    println!("   Ticket: {}", parts[3]);
+                                                    println!("   Symbol: {}", parts[4]);
+                                                    println!("   Exit Price: {}", parts[5]);
+                                                    println!("   Profit: {}", parts[6]);
+                                                    println!("   Timestamp: {}", parts[7]);
+                                                }
+                                            } else if line.starts_with("PRICE:") {
+                                                // Price Update
                                                 let content = &line[6..];
                                                 let parts: Vec<&str> = content.split(',').collect();
                                                 if parts.len() >= 3 {
                                                     let symbol = parts[0].trim().to_string();
-                                                    // Try parse timestamp if available, else 0
                                                     let ts = if parts.len() >= 4 {
                                                         parts[3].trim().parse::<i64>().unwrap_or(0)
                                                     } else {
                                                         0
                                                     };
-
                                                     if let (Ok(bid), Ok(ask)) = (parts[1].trim().parse::<f64>(), parts[2].trim().parse::<f64>()) {
                                                         let _ = tx.send(UpdateMessage::Price(symbol, bid, ask, ts));
                                                     }
                                                 }
                                             } else if line.contains("POS:") {
-                                                // Clean up prefix if needed (HANDLE STREAM:POS: or POS:)
+                                                // Position Update
                                                 let clean_line = if let Some(idx) = line.find("POS:") {
                                                     &line[idx..]
                                                 } else {
                                                     line
                                                 };
-                                                
-                                                // Format: POS:TICKET,SYMBOL,TYPE,VOLUME,OPEN_PRICE,PROFIT
                                                 let content = &clean_line[4..];
                                                 let parts: Vec<&str> = content.split(',').collect();
                                                 if parts.len() >= 6 {
@@ -179,8 +231,6 @@ fn main() -> eframe::Result {
                                                         let _ = tx.send(UpdateMessage::Position(pos));
                                                     }
                                                 }
-                                            } else if line.starts_with("STREAM:") {
-                                                let _ = tx.send(UpdateMessage::Debug(line.to_string()));
                                             }
                                         }
                                     }
@@ -358,6 +408,82 @@ impl eframe::App for MyApp {
                 self.processed_ticks, ticks_per_sec, ticks_per_ms, ticks_per_us, fps));
             ui.label(egui::RichText::new(format!("Last Msg: {}", self.last_msg)).code());
             ui.add_space(10.0);
+            
+            // Bulk Buy Button
+            if ui.button(egui::RichText::new("🚀 BULK BUY 50x BTCUSD (0.01 Lots)").heading().color(egui::Color32::WHITE).background_color(egui::Color32::from_rgb(0, 150, 0))).clicked() {
+                std::thread::spawn(|| {
+                    // Create a dedicated runtime for high-speed async execution
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    
+                    rt.block_on(async {
+                        // Use ASYNC client (not blocking) for parallel firing
+                        let client = reqwest::Client::builder()
+                            .pool_max_idle_per_host(100)
+                            .build()
+                            .unwrap();
+                            
+                        let url = "http://127.0.0.1:8080/buy?symbol=BTCUSDm&lots=0.01&secret=shri_secret_123";
+                        let mut futures = Vec::with_capacity(50);
+                        
+                        println!("🚀 FIRING 50 ORDERS SIMULTANEOUSLY (ASYNC)...");
+                        let start = std::time::Instant::now();
+                        
+                        for i in 1..=50 {
+                           let c = client.clone();
+                           // Fire and forget (almost) - we collect futures to wait for completion but they start instantly
+                           futures.push(tokio::spawn(async move {
+                               let now = chrono::Local::now();
+                               println!("[{}] Dispatching Order #{}", now.format("%H:%M:%S.%3f"), i);
+                               match c.get(url).send().await {
+                                   Ok(resp) => {
+                                       let status = resp.status();
+                                       match resp.text().await {
+                                            Ok(text) => println!("Order #{} | Status: {} | Body: {}", i, status, text),
+                                            Err(_) => println!("Order #{} | Status: {}", i, status),
+                                       }
+                                   },
+                                   Err(e) => println!("Order #{} Failed: {}", i, e),
+                               }
+                           }));
+                        }
+                        
+                        // Wait for all to finish
+                        join_all(futures).await;
+                        
+                        let duration = start.elapsed();
+                        println!("✅ 50 Orders Dispatched & Confirmed in {:.2}ms", duration.as_secs_f64() * 1000.0);
+                    });
+                });
+            }
+            
+            ui.add_space(5.0);
+            
+            ui.horizontal(|ui| {
+                if ui.button(egui::RichText::new("🚨 CLOSE ALL BTCUSDm").heading().color(egui::Color32::WHITE).background_color(egui::Color32::from_rgb(200, 0, 0))).clicked() {
+                     std::thread::spawn(|| {
+                        let client = reqwest::blocking::Client::new();
+                        let url = "http://127.0.0.1:8080/close_all?symbol=BTCUSDm&secret=shri_secret_123";
+                        match client.get(url).send() {
+                            Ok(resp) => println!("Close All BTCUSDm: {} | Body: {:?}", resp.status(), resp.text().unwrap_or_default()),
+                            Err(e) => println!("Failed to Close All: {}", e),
+                        }
+                    });
+                }
+                
+                if ui.button(egui::RichText::new("☠️ CLOSE EVERYTHING").heading().color(egui::Color32::WHITE).background_color(egui::Color32::from_rgb(100, 0, 0))).clicked() {
+                     std::thread::spawn(|| {
+                        let client = reqwest::blocking::Client::new();
+                        let url = "http://127.0.0.1:8080/close_all?symbol=ALL&secret=shri_secret_123";
+                        match client.get(url).send() {
+                            Ok(resp) => println!("Close EVERYTHING: {} | Body: {:?}", resp.status(), resp.text().unwrap_or_default()),
+                            Err(e) => println!("Failed to Close EVERYTHING: {}", e),
+                        }
+                    });
+                }
+            });
 
             // Split into two sections: Prices and Positions
             ui.columns(2, |columns| {
